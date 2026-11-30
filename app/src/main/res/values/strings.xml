@@ -211,7 +211,7 @@
     <string name="library_games_uninstall_game">UNINSTALL GAME</string>
     <string name="library_games_remove_game">REMOVE GAME</string>
     <string name="library_games_uninstall_confirm">Uninstall %1$s and permanently delete its installed game folder?</string>
-    <string name="library_games_remove_confirm">Remove %1$s from your library. Game files on disk will stay untouched?</string>
+    <string name="library_games_remove_confirm">Remove %1$s from your library. Game files on disk will stay untouched.</string>
     <string name="library_games_game_uninstalled">%1$s uninstalled.</string>
     <string name="library_games_game_removed">%1$s removed.</string>
     <string name="library_games_failed_to_uninstall">Failed to uninstall.</string>
