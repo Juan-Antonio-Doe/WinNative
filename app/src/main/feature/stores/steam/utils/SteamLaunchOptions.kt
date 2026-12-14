@@ -48,4 +48,17 @@ object SteamLaunchOptions {
         if (sb.isNotEmpty()) out.add(sb.toString())
         return out
     }
+
+    @JvmStatic
+    fun combineSteamLaunchArgs(selectedArgs: String?, customArgs: String?): String {
+        val selected = selectedArgs.orEmpty().trim()
+        val custom = customArgs.orEmpty().trim()
+        if (selected.isEmpty()) return custom
+        if (custom.isEmpty()) return selected
+        return if (custom.contains(COMMAND)) {
+            custom.replaceFirst(COMMAND, "$COMMAND $selected")
+        } else {
+            "$selected $custom"
+        }
+    }
 }

@@ -85,6 +85,7 @@ import com.winlator.cmod.feature.stores.steam.utils.generateSteamApp
 import com.winlator.cmod.feature.steamcloudsync.SteamAutoCloud
 import com.winlator.cmod.runtime.container.Container
 import com.winlator.cmod.runtime.container.ContainerManager
+import com.winlator.cmod.runtime.container.Shortcut
 import com.winlator.cmod.runtime.display.environment.ImageFs
 import com.winlator.cmod.runtime.system.LogManager
 import com.winlator.cmod.runtime.system.SessionKeepAliveService
@@ -340,6 +341,8 @@ class SteamService : Service() {
             private set
         var cachedAchievementsAppId: Int? = null
             private set
+
+        internal val launchArgsRefreshed = ConcurrentHashMap.newKeySet<Int>()
 
         fun clearCachedAchievements() {
             cachedAchievements = null
@@ -1487,6 +1490,130 @@ class SteamService : Service() {
             return container.executablePath.ifEmpty { getInstalledExe(gameId) }
         }
 
+        private data class SteamShortcutHit(
+            val extras: Map<String, String>,
+            val container: Container,
+            val desktopFile: File,
+        )
+
+        /** [PR 600]
+         * Canonical shortcut for a Steam game: first match over ContainerManager's loaded containers,
+         * so the pick and launch sides always resolve the same file. Reads `[Extra Data]` straight from
+         * the .desktop — full Shortcut construction decodes bitmaps, too heavy for a read path.
+         */
+        private fun readSteamShortcutExtras(
+            context: Context,
+            appId: Int,
+            manager: ContainerManager = ContainerManager(context),
+        ): SteamShortcutHit? {
+            val appIdStr = appId.toString()
+            var hit: SteamShortcutHit? = null
+            for (container in manager.containers) {
+                val files = container.desktopDir.listFiles { f -> f.name.endsWith(".desktop") } ?: continue
+                for (file in files.sortedBy { it.name.lowercase() }) {
+                    // [PR 600] Shortcut owns the .desktop parse — same map the launch path sees via getExtra().
+                    val extras = Shortcut.parseExtras(file)
+                    if (extras["game_source"] == "STEAM" && extras["app_id"] == appIdStr) {
+                        val existing = hit
+                        if (existing == null) {
+                            hit = SteamShortcutHit(extras, container, file)
+                        } else {
+                            // [PR 600] Same appId in two containers: pick and launch could target different files.
+                            Timber.w(
+                                "Multiple Steam shortcuts for appId=$appId " +
+                                        "(using ${existing.container.name}, also in ${container.name})",
+                            )
+                            return existing
+                        }
+                    }
+                }
+            }
+            return hit
+        }
+
+        /** [PR 600] Constructs just the canonical shortcut — loadShortcuts() would decode every shortcut's icon. */
+        fun locateSteamShortcut(
+            context: Context,
+            appId: Int,
+            manager: ContainerManager = ContainerManager(context),
+        ): Shortcut? {
+            val hit = readSteamShortcutExtras(context, appId, manager) ?: return null
+            return Shortcut(hit.container, hit.desktopFile)
+        }
+
+        /** [PR 600]
+         * The active option as (executable, arguments): the explicit pick, or the default while
+         * untouched; null once a manual exe change turned options off. Call on IO dispatcher.
+         */
+        fun getSelectedLaunchOption(
+            context: Context,
+            appId: Int,
+        ): Pair<String, String>? {
+            val extras = runCatching { readSteamShortcutExtras(context, appId) }.getOrNull()?.extras.orEmpty()
+            val picked = extras["launch_option_exe"]
+            if (picked != null) {
+                return if (picked.isBlank()) null else picked to extras["launch_option_args"].orEmpty()
+            }
+            val default = getWindowsLaunchInfos(appId).firstOrNull() ?: return null
+            val exePath = extras["launch_exe_path"].orEmpty()
+            val untouched =
+                exePath.isBlank() ||
+                        SteamUtils.normalizeRelativeExe(exePath).equals(SteamUtils.normalizeRelativeExe(default.executable), ignoreCase = true)
+            return if (untouched) default.executable to default.arguments else null
+        }
+
+        /** [PR 600]
+         * Persists the pick on the shortcut; Steam's default entry clears the args
+         * override so launch returns to LaunchApp. Call on IO dispatcher.
+         */
+        fun setSelectedLaunchOption(
+            context: Context,
+            appId: Int,
+            executable: String,
+            arguments: String,
+        ): Boolean {
+            // [PR 600] One manager for both lookups — each locateSteamShortcut default-constructs (disk scan) otherwise.
+            val manager = ContainerManager(context)
+            var shortcut = locateSteamShortcut(context, appId, manager)
+            if (shortcut == null) {
+                // Installs from older builds may predate shortcut creation on download.
+                createSteamShortcut(context, appId)
+                shortcut = locateSteamShortcut(context, appId, manager)
+            }
+            if (shortcut == null) {
+                Timber.w("setSelectedLaunchOption: no shortcut for appId=$appId")
+                return false
+            }
+            val default = getWindowsLaunchInfos(appId).firstOrNull()
+            val isDefault =
+                default != null &&
+                        SteamUtils.normalizeRelativeExe(executable).equals(SteamUtils.normalizeRelativeExe(default.executable), ignoreCase = true) &&
+                        arguments.trim() == default.arguments.trim()
+            shortcut.putExtra("launch_exe_path", executable)
+            // [PR 600] Explicit picker selection, stored verbatim — display state, separate from the
+            // launch-side extras above. A manual exe change removes these keys (option off).
+            shortcut.putExtra("launch_option_exe", executable)
+            shortcut.putExtra("launch_option_args", arguments)
+            shortcut.saveData()
+            // [PR 600] No container write here: Container.saveData() would clobber dxwrapperConfig (DXVK/VKD3D).
+            return true
+        }
+
+        /** [PR 600] True when [relativePath] is a file under [baseDirPath], matching segments case-insensitively. */
+        fun fileExistsIgnoreCase(
+            baseDirPath: String,
+            relativePath: String,
+        ): Boolean = resolvePathCaseInsensitive(baseDirPath, relativePath)?.isFile == true
+
+        /** [PR 600] Re-fetches one app's PICS appinfo to heal cached rows predating newly parsed fields. */
+        suspend fun refreshAppInfoFromPics(appId: Int): Boolean {
+            if (appId in launchArgsRefreshed) return false
+            val latest = fetchLatestSteamAppInfo(appId) ?: return false
+            persistLatestSteamAppInfo(appId, latest)
+            launchArgsRefreshed.add(appId)
+            return true
+        }
+
         suspend fun deleteApp(appId: Int): Boolean =
             withContext(Dispatchers.IO) {
                 val appDirPath = getAppDirPath(appId)
@@ -1834,7 +1961,7 @@ class SteamService : Service() {
                 ?.let { appInfo ->
                     appInfo.config.launch.filter { launchInfo ->
                         // since configOS was unreliable and configArch was even more unreliable
-                        launchInfo.executable.endsWith(".exe")
+                        launchInfo.executable.endsWith(".exe", ignoreCase = true)
                     }
                 }.orEmpty()
 

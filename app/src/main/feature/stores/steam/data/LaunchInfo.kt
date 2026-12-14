@@ -15,4 +15,6 @@ data class LaunchInfo(
     val configOS: java.util.EnumSet<OS>,
     val configArch: OSArch,
     val launchId: Int = -1,
+    // [PR 600] Default keeps already-cached appinfo JSON (without this key) decodable.
+    val arguments: String = "",
 )

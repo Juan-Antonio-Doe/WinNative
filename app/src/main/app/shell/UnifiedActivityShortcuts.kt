@@ -256,7 +256,13 @@ internal fun UnifiedActivity.findLibraryShortcutForGame(
     isCustom: Boolean,
     isEpic: Boolean,
     epicId: Int,
-): Shortcut? = findShortcutForGame(containerManager.loadShortcuts(), app, isCustom, isEpic, epicId)
+): Shortcut? {
+    // [PR 600] Steam games must resolve to the same shortcut file the launch options picker writes to.
+    if (!isCustom && !isEpic) {
+        SteamService.locateSteamShortcut(this, app.id, containerManager)?.let { return it }
+    }
+    return findShortcutForGame(containerManager.loadShortcuts(), app, isCustom, isEpic, epicId)
+}
 
 
 internal fun UnifiedActivity.findShortcutForGame(
