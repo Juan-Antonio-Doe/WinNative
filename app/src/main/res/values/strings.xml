@@ -133,6 +133,10 @@
     <string name="store_game_update_check_failed">Update check failed</string>
     <string name="store_game_update">Update</string>
     <string name="store_game_workshop">Workshop</string>
+    <string name="store_game_launch_options">Launch Options</string>
+    <string name="store_game_launch_option_failed">Couldn\'t save launch option</string>
+    <string name="store_game_launch_options_count">%1$d launch options</string>
+    <string name="shortcut_launch_option_args">Launch option arguments: %1$s</string>
     <string name="store_game_verify_files">Verify Files</string>
     <string name="store_game_verify_started">Verifying %1$s — check the Downloads tab</string>
     <string name="store_game_steam_options">Steam options</string>
@@ -211,7 +215,7 @@
     <string name="library_games_uninstall_game">UNINSTALL GAME</string>
     <string name="library_games_remove_game">REMOVE GAME</string>
     <string name="library_games_uninstall_confirm">Uninstall %1$s and permanently delete its installed game folder?</string>
-    <string name="library_games_remove_confirm">Remove %1$s from your library. Game files on disk will stay untouched?</string>
+    <string name="library_games_remove_confirm">Remove %1$s from your library. Game files on disk will stay untouched.</string>
     <string name="library_games_game_uninstalled">%1$s uninstalled.</string>
     <string name="library_games_game_removed">%1$s removed.</string>
     <string name="library_games_failed_to_uninstall">Failed to uninstall.</string>
@@ -299,6 +303,9 @@
     <string name="stores_accounts_download_speed_balanced">Balanced</string>
     <string name="stores_accounts_download_speed_standard">Standard</string>
     <string name="stores_accounts_download_speed_performance">Performance</string>
+    <string name="stores_accounts_download_speed_turbo">Turbo</string>
+    <string name="stores_accounts_download_speed_maximum">Maximum</string>
+    <string name="stores_accounts_download_speed_adaptive">Adaptive (GameHub-style)</string>
     <string name="stores_accounts_download_server_auto_detected">Auto-detected: %1$s</string>
     <string name="stores_accounts_download_server_subtitle">Steam CDN region for game downloads</string>
     <string name="stores_accounts_sign_out_confirm">Sign out of %1$s?</string>

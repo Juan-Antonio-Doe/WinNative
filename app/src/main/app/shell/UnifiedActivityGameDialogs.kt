@@ -1768,7 +1768,10 @@ internal fun UnifiedActivity.LibraryGameDetailDialog(
                 ?.substringBefore(".itch.io")
                 ?.takeIf { it.isNotBlank() }
         }
+    val isSteamLibraryGame = !isCustom && !isEpic && !isGog && !isItchGame
 
+
+    val launchOptionsState = rememberSteamLaunchOptionsState(app.id, enabled = isSteamLibraryGame)
     // Only a Steam install can be relocated here; the other stores own their own install paths.
     val canMoveStorage = !isCustom && !isEpic && !isGog
     var moveRefreshKey by remember(app.id) { mutableStateOf(0) }
@@ -2795,7 +2798,9 @@ internal fun UnifiedActivity.LibraryGameDetailDialog(
                                             (!isEpic || epicGame?.isInstalled == true) &&
                                             (!isGog || gogGame?.isInstalled == true)
                                     ),
-                                showWorkshop = !isCustom && !isEpic && !isGog,
+                                showWorkshop = !isCustom && !isEpic && !isGog && !isItchGame,
+                                showLaunchOptions = launchOptionsState.options.size >= 2,
+                                onLaunchOptions = launchOptionsState::show,
                                 areSteamActionsEnabled =
                                     when {
                                         isCustom && isItchGame -> true
@@ -3332,6 +3337,8 @@ internal fun UnifiedActivity.LibraryGameDetailDialog(
                     onDismissRequest = { showWorkshopDialog = false },
                 )
             }
+
+            SteamLaunchOptionsDialogHost(app.id, app.name, launchOptionsState)
 
             movePlan?.let { plan ->
                 val toAppStorage = plan.target == LibraryStorageMove.Target.APP_STORAGE

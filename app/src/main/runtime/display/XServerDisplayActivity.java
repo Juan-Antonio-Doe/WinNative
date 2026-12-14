@@ -54,6 +54,7 @@ import com.winlator.cmod.feature.leaderboard.SessionRecordingController;
 import com.winlator.cmod.feature.stores.steam.enums.Marker;
 import com.winlator.cmod.feature.stores.steam.utils.MarkerUtils;
 import com.winlator.cmod.feature.stores.steam.utils.PrefManager;
+import com.winlator.cmod.feature.stores.steam.utils.SteamLaunchOptions;
 import com.winlator.cmod.feature.stores.steam.utils.SteamUtils;
 import com.winlator.cmod.feature.stores.steam.workshop.WorkshopModsGenerator;
 
@@ -338,6 +339,7 @@ public class XServerDisplayActivity extends FixedFontScaleAppCompatActivity
     private volatile boolean backgroundSessionEnabled = false;
     private int wnSteamLaunchOption = -1;
     private String wnSteamUserArgs = "";
+    private String wnSteamFallbackArgs = "";
     private boolean firstTimeBoot = false;
     private SharedPreferences preferences;
     private boolean isMouseDisabled = false;
@@ -3098,19 +3100,6 @@ public class XServerDisplayActivity extends FixedFontScaleAppCompatActivity
         return "common".equalsIgnoreCase(normalized) || "steamapps".equalsIgnoreCase(normalized);
     }
 
-    private String normalizeRelativeExeCandidate(String value) {
-        if (value == null) return "";
-
-        String normalized = value.trim().replace('\\', '/');
-        while (normalized.startsWith("/")) {
-            normalized = normalized.substring(1);
-        }
-        if (normalized.matches("^[A-Za-z]:/.*")) {
-            normalized = normalized.substring(3);
-        }
-        return normalized;
-    }
-
     private File resolveImmediateChildCaseInsensitive(File parent, String childName) {
         if (parent == null || childName == null || childName.isEmpty() || !parent.isDirectory()) {
             return null;
@@ -3155,7 +3144,7 @@ public class XServerDisplayActivity extends FixedFontScaleAppCompatActivity
         String installedExe = SteamBridge.getInstalledExe(appId);
 
         for (String candidate : new String[]{shortcutLaunchExe, containerLaunchExe, installedExe}) {
-            String normalized = normalizeRelativeExeCandidate(candidate);
+            String normalized = SteamUtils.normalizeRelativeExe(candidate);
             if (!normalized.isEmpty()) {
                 relativeExeCandidates.add(normalized);
             }
@@ -7677,7 +7666,7 @@ public class XServerDisplayActivity extends FixedFontScaleAppCompatActivity
                 MarkerUtils.INSTANCE.removeMarker(gameInstallPath, Marker.STEAM_DRM_PATCHED);
                 MarkerUtils.INSTANCE.removeMarker(gameInstallPath, Marker.STEAM_DRM_UNPACK_CHECKED);
 
-                SteamUtils.restoreOriginalExecutable(this, appId);
+                SteamUtils.restoreOriginalExecutable(appId, gameInstallPath, container.getExecutablePath());
 
                 boolean bionicRuntimeOk = com.winlator.cmod.feature.stores.steam.wnsteam
                         .WnSteamAssetsInstaller.INSTANCE.installBionicRuntime(this);
@@ -7784,7 +7773,7 @@ public class XServerDisplayActivity extends FixedFontScaleAppCompatActivity
                     if (unpackFiles) {
                         SteamUtils.restoreUnpackedExecutable(this, appId);
                     } else {
-                        SteamUtils.restoreOriginalExecutable(this, appId);
+                        SteamUtils.restoreOriginalExecutable(appId, gameInstallPath, container.getExecutablePath());
                     }
 
                     SteamUtils.restoreSteamclientFiles(this, appId);
@@ -8691,9 +8680,15 @@ public class XServerDisplayActivity extends FixedFontScaleAppCompatActivity
                         }
                         if (wnSteamUserArgs != null && !wnSteamUserArgs.isEmpty()) {
                             envVars.put("WN_STEAM_USER_ARGS", wnSteamUserArgs);
-                            Log.i("XServerDisplayActivity",
+                            LogManager.logI(TAG,
                                     "Steam Launcher: passing user launch options to LaunchApp: "
                                     + wnSteamUserArgs);
+                        }
+                        if (wnSteamFallbackArgs != null && !wnSteamFallbackArgs.isEmpty()) {
+                            envVars.put("WN_STEAM_FALLBACK_ARGS", wnSteamFallbackArgs);
+                            LogManager.logI(TAG,
+                                    "Steam Launcher: passing user fallback launch options to LaunchApp: "
+                                            + wnSteamFallbackArgs);
                         }
                         if (wnSteamDirectExeOverride) {
                             envVars.put("WN_STEAM_DIRECT_EXE", "1");
@@ -11353,12 +11348,14 @@ public class XServerDisplayActivity extends FixedFontScaleAppCompatActivity
                 wnSteamDirectExeOverride = false;
                 planWWrapperArgsResolved = false;
                 wnSteamLaunchOption = -1;
-                wnSteamUserArgs = "";
-                String steamExtraArgs = appendSteamJoinConnect(
-                        com.winlator.cmod.feature.stores.steam.utils.SteamLaunchOptions
-                                .gameArgs(shortcut.getSettingExtra("execArgs", container.getExecArgs())));
-                wnSteamUserArgs = (steamExtraArgs != null) ? steamExtraArgs.trim() : "";
-                steamExtraArgs = (steamExtraArgs != null && !steamExtraArgs.isEmpty()) ? " " + steamExtraArgs : "";
+                // [PR 600] pszUserArgs carries only the session join string. Custom args travel through localconfig
+                // LaunchOptions, and the entry's own args come from the launch option index.
+                wnSteamUserArgs = appendSteamJoinConnect("").trim();
+                // [PR 600] The CreateProcess fallback has no Steam to add anything, so it gets the full set.
+                wnSteamFallbackArgs = steamCombinedGameArgs().trim();
+
+                String launcherExtraArgs = steamCombinedGameArgs();
+                String steamExtraArgs = (!launcherExtraArgs.isEmpty()) ? " " + launcherExtraArgs : "";
 
                 boolean useColdClient = parseBoolean(getShortcutSetting("useColdClient", container.isUseColdClient() ? "1" : "0"));
                 boolean launchBionicSteam = isBionicSteamEnabledForShortcut();
@@ -11413,17 +11410,31 @@ public class XServerDisplayActivity extends FixedFontScaleAppCompatActivity
                             : onDiskDirName;
                     String relativeExe = resolveRelativeGameExe(appId, gameInstPath);
                     // If the resolved exe isn't Steam's configured launch entry the user overrode it; tell the launcher to skip LaunchApp and start the selected exe directly.
-                    wnSteamDirectExeOverride = isUserOverriddenSteamExe(appId, relativeExe);
-                    wnSteamLaunchOption = com.winlator.cmod.feature.stores.steam.utils
-                            .SteamUtils.steamLaunchOptionFor(appId, relativeExe);
+                    boolean exeOverridden = isUserOverriddenSteamExe(appId, relativeExe);
+                    String pickedExe = shortcut.getExtra("launch_option_exe");
+                    String pickedArgs = shortcut.getExtra("launch_option_args");
+                    int entryIndex = -1;
+                    if (pickedExe != null && !pickedExe.isEmpty()) {
+                        entryIndex = SteamUtils.steamLaunchOptionFor(appId, pickedExe, pickedArgs, true);
+                    }
+                    if (entryIndex < 0) {
+                        entryIndex = SteamUtils.steamLaunchOptionFor(appId, relativeExe, null, true);
+                    }
+                    // [PR 600] Not a known entry: keep the old non-strict fallback (ignored when direct-exe is on).
+                    wnSteamLaunchOption = entryIndex >= 0
+                            ? entryIndex
+                            : SteamUtils.steamLaunchOptionFor(appId, relativeExe);
+                    String pickedArgsTrim = pickedArgs != null ? pickedArgs.trim() : "";
+                    boolean pickWithArgs = pickedExe != null && !pickedExe.isEmpty() && !pickedArgsTrim.isEmpty();
+                    wnSteamDirectExeOverride = entryIndex < 0 && (exeOverridden || pickWithArgs);
                     String launcherExe = XServerDisplayUtils.preferLauncherExe(relativeExe, gameInstPath);
                     if (!launcherExe.equals(relativeExe)) {
-                        Log.i("XServerDisplayActivity",
+                        LogManager.logI(TAG,
                                 "Steam Launcher: watch exe '" + relativeExe + "' -> launcher '"
                                 + launcherExe + "' (Steam spawns the launcher; the arch exe is its child)");
                         relativeExe = launcherExe;
                     }
-                    Log.i("XServerDisplayActivity",
+                    LogManager.logI(TAG,
                             "Steam Launcher: launch option for appId=" + appId + " exe='"
                             + relativeExe + "' -> " + wnSteamLaunchOption);
 
@@ -11616,6 +11627,23 @@ public class XServerDisplayActivity extends FixedFontScaleAppCompatActivity
         }
     }
 
+    private String selectedEntryArgs() {
+        if (shortcut == null || shortcut.getExtra("launch_option_exe").isEmpty()) return "";
+        return shortcut.getExtra("launch_option_args");
+    }
+
+    private String effectiveExecArgs() {
+        return shortcut != null
+                ? shortcut.getSettingExtra("execArgs", container.getExecArgs())
+                : container.getExecArgs();
+    }
+
+    /** Picked entry args + custom args + join connect, for paths where Steam does not add the entry args itself. */
+    private String steamCombinedGameArgs() {
+        return appendSteamJoinConnect(SteamLaunchOptions.gameArgs(
+                SteamLaunchOptions.combineSteamLaunchArgs(selectedEntryArgs(), effectiveExecArgs())));
+    }
+
     private String getExecutable() {
         String filename = "";
         if (shortcut != null) {
@@ -11768,8 +11796,7 @@ public class XServerDisplayActivity extends FixedFontScaleAppCompatActivity
             exeRunDir = exePath.substring(0, lastSep);
         }
 
-        String perGameExecArgs = shortcut != null ? shortcut.getSettingExtra("execArgs", container.getExecArgs()) : container.getExecArgs();
-        String exeCommandLine = appendSteamJoinConnect(com.winlator.cmod.feature.stores.steam.utils.SteamLaunchOptions.gameArgs(perGameExecArgs));
+        String exeCommandLine = steamCombinedGameArgs();
 
         String iniContent = buildColdClientIni(appId, exePath, exeRunDir, exeCommandLine, runtimePatcher);
 
@@ -11853,8 +11880,7 @@ public class XServerDisplayActivity extends FixedFontScaleAppCompatActivity
             }
         }
 
-        String perGameExecArgs = shortcut != null ? shortcut.getSettingExtra("execArgs", container.getExecArgs()) : container.getExecArgs();
-        String exeCommandLine = appendSteamJoinConnect(com.winlator.cmod.feature.stores.steam.utils.SteamLaunchOptions.gameArgs(perGameExecArgs));
+        String exeCommandLine = steamCombinedGameArgs();
 
         String iniContent = buildColdClientIni(appId, exePath, exeRunDir, exeCommandLine, runtimePatcher);
 
@@ -13622,7 +13648,15 @@ public class XServerDisplayActivity extends FixedFontScaleAppCompatActivity
             long steamIdLong = com.winlator.cmod.feature.stores.steam.utils.PrefManager.INSTANCE.getSteamUserSteamId64();
             String steamId64 = steamIdLong > 0 ? String.valueOf(steamIdLong) : "76561198000000000";
             int steamAccountId = com.winlator.cmod.feature.stores.steam.utils.PrefManager.INSTANCE.getSteamUserAccountId();
-            String steamUserDataId = steamAccountId > 0 ? String.valueOf(steamAccountId) : steamId64;
+            // [PR 600] Steam's userdata folder is the 32-bit account id; derive it from steamId64 when the pref is unset.
+            String steamUserDataId;
+            if (steamAccountId > 0) {
+                steamUserDataId = String.valueOf(steamAccountId);
+            } else if (steamIdLong > 0) {
+                steamUserDataId = String.valueOf(steamIdLong & 0xFFFFFFFFL);
+            } else {
+                steamUserDataId = steamId64;
+            }
 
             // Stamp-cache the registry/userdata/local-config edits so warm launches skip the per-launch file-copy / VDF-parse work. Stamp key appId|userDataId — change either and it re-runs.
             File steamEnvStamp = new File(winePrefix,
@@ -13631,6 +13665,8 @@ public class XServerDisplayActivity extends FixedFontScaleAppCompatActivity
             String existingStamp = steamEnvStamp.exists()
                     ? FileUtils.readString(steamEnvStamp).trim() : "";
             boolean steamEnvWarm = expectedStamp.equals(existingStamp);
+            SteamUtils.updateOrModifyLocalConfig(imageFs, container, String.valueOf(appId),
+                    steamUserDataId, effectiveExecArgs());
 
             if (!steamEnvWarm) {
                 try {
@@ -13642,7 +13678,6 @@ public class XServerDisplayActivity extends FixedFontScaleAppCompatActivity
 
                 skipFirstTimeSteamSetup(winePrefix);
                 reconcileSteamUserdata(steamDir, steamUserDataId, steamId64);
-                SteamUtils.updateOrModifyLocalConfig(imageFs, container, String.valueOf(appId), steamUserDataId);
                 setupLightweightSteamConfig(steamDir, steamUserDataId);
 
                 try {
