@@ -99,6 +99,8 @@ import com.winlator.cmod.runtime.linux.LinuxProtons
 import com.winlator.cmod.runtime.audio.midi.MidiManager
 import com.winlator.cmod.runtime.display.winhandler.WinHandler
 import com.winlator.cmod.feature.artwork.SteamArtworkScraper
+import com.winlator.cmod.feature.stores.steam.service.SteamService
+import com.winlator.cmod.feature.stores.steam.utils.SteamUtils
 import java.io.File
 import java.lang.reflect.Field
 import java.util.Arrays
@@ -393,6 +395,18 @@ class ShortcutSettingsComposeDialog private constructor(
         state.name.value = shortcut.getExtra("custom_name", shortcut.name).ifBlank { shortcut.name }
         state.launchExePath.value = resolveInitialLaunchExePath()
         state.launchExeDisplayPath.value = resolveLaunchExeDisplayPath(state.launchExePath.value)
+        // [PR 600] Hint shows the args the active launch option appends: the explicit pick immediately, then
+        // (for an untouched Steam shortcut) the default entry's own args resolved from appinfo, so it
+        // reflects what Steam already applies rather than showing blank.
+        state.launchOptionArgs.value = shortcut.getExtra("launch_option_args")
+        if (shortcut.getExtra("game_source") == "STEAM") {
+            shortcut.getExtra("app_id").toIntOrNull()?.let { appId ->
+                CoroutineScope(Dispatchers.IO).launch {
+                    val active = SteamService.getSelectedLaunchOption(context, appId)?.second
+                    withContext(Dispatchers.Main) { state.launchOptionArgs.value = active.orEmpty() }
+                }
+            }
+        }
         syncLibraryArtworkState()
 
         val inputType = Integer.parseInt(
@@ -1393,8 +1407,16 @@ class ShortcutSettingsComposeDialog private constructor(
             // Launch EXE path
             val launchExePath = normalizeLaunchExeForShortcut(state.launchExePath.value)
             if (launchExePath.isNotEmpty()) {
-                shortcut.putExtra("launch_exe_path", launchExePath)
                 val gameSource = shortcut.getExtra("game_source", "")
+                if (gameSource == "STEAM") {
+                    val stored = SteamUtils.normalizeRelativeExe(shortcut.getExtra("launch_exe_path"))
+                    // Only a real change turns the pick off; case/slash variants of the same exe must not.
+                    if (!SteamUtils.normalizeRelativeExe(launchExePath).equals(stored, ignoreCase = true)) {
+                        shortcut.putExtra("launch_option_exe", "")
+                        shortcut.putExtra("launch_option_args", null)
+                    }
+                }
+                shortcut.putExtra("launch_exe_path", launchExePath)
                 if (gameSource == "CUSTOM") {
                     shortcut.putExtra("custom_exe", launchExePath)
                     resolveLaunchExeFile(launchExePath)?.takeIf { it.isFile }?.let { exeFile ->

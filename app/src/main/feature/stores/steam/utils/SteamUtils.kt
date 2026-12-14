@@ -880,9 +880,12 @@ object SteamUtils {
         runCatching { SteamService.getInstalledBuildId(steamAppId) }.getOrDefault(0L)
 
     @JvmStatic
+    @JvmOverloads
     fun steamLaunchOptionFor(
         steamAppId: Int,
         relativeExe: String,
+        arguments: String? = null, // [PR 600] null = match by executable only (previous behavior)
+        strict: Boolean = false,
     ): Int =
         runCatching {
             var infos = SteamService.getWindowsLaunchInfos(steamAppId).filter { it.launchId >= 0 }
@@ -893,12 +896,19 @@ object SteamUtils {
             if (infos.isEmpty()) return@runCatching -1
             fun norm(p: String) = p.replace('\\', '/').trim().trimStart('/').lowercase()
             val want = norm(relativeExe)
-            val exact = infos.firstOrNull { norm(it.executable) == want }
-            val byName =
-                exact ?: infos.firstOrNull {
-                    norm(it.executable).substringAfterLast('/') == want.substringAfterLast('/')
+            val wantArgs = arguments?.trim()
+            // [PR 600] An empty string is meaningful: it selects the entry that has no arguments.
+            val exact =
+                wantArgs?.let { a ->
+                    infos.firstOrNull { norm(it.executable) == want && it.arguments.trim() == a }
                 }
-            (byName ?: infos.first()).launchId
+            val sameExe = exact ?: infos.firstOrNull { norm(it.executable) == want }
+            // Strict: full-path match only (x64/ vs x86/ entries can share a file name).
+            val match = if (strict) sameExe
+            else sameExe ?: infos.firstOrNull {
+                norm(it.executable).substringAfterLast('/') == want.substringAfterLast('/')
+            } ?: infos.first()
+            match?.launchId ?: -1
         }.getOrDefault(-1)
 
     @JvmStatic
@@ -1697,17 +1707,21 @@ object SteamUtils {
     }
 
     @JvmStatic
+    @JvmOverloads
     fun updateOrModifyLocalConfig(
         imageFs: ImageFs,
         container: Container,
         appId: String,
         steamUserId64: String,
+        // [PR 600] Effective per-game exec args (raw, may contain KEY=VAL and %command%).
+        exeCommandLine: String? = container.execArgs,
     ) {
         try {
-            val exeCommandLine = container.execArgs
+            // [PR 600] Clean game args only: env vars go through the container env, not the game's command line.
+            val launchOptionsValue = SteamLaunchOptions.gameArgs(exeCommandLine)
 
             com.winlator.cmod.feature.stores.steam.wnsteam.WnLibSteamClient
-                .setLaunchCommandLine(exeCommandLine)
+                .setLaunchCommandLine(launchOptionsValue)
 
             val appIdInt = appId.toIntOrNull() ?: 0
             val familyShared: Boolean =
@@ -1746,9 +1760,9 @@ object SteamUtils {
                             resolveOrCreateSection(vdfData, "Software", "Valve", "Steam", "apps", appId)
                         val option = app.children.firstOrNull { it.name == "LaunchOptions" }
                         if (option != null) {
-                            option.value = exeCommandLine.orEmpty()
+                            option.value = launchOptionsValue
                         } else {
-                            app.children.add(KeyValue("LaunchOptions", exeCommandLine))
+                            app.children.add(KeyValue("LaunchOptions", launchOptionsValue))
                         }
                         disableSteamCloudForApp(app)
                         vdfData.saveToFile(localConfigFile, false)
@@ -1756,7 +1770,7 @@ object SteamUtils {
                 }
             } else {
                 val vdfData = KeyValue("UserLocalConfigStore")
-                val option = KeyValue("LaunchOptions", exeCommandLine)
+                val option = KeyValue("LaunchOptions", launchOptionsValue)
                 val software = KeyValue("Software")
                 val valve = KeyValue("Valve")
                 val steam = KeyValue("Steam")
@@ -1894,5 +1908,12 @@ object SteamUtils {
                 }
             },
         )
+    }
+
+    @JvmStatic
+    fun normalizeRelativeExe(path: String?): String {
+        var p = path.orEmpty().trim().replace('\\', '/').trimStart('/')
+        if (p.matches(Regex("^[A-Za-z]:/.*"))) p = p.substring(3)
+        return p
     }
 }

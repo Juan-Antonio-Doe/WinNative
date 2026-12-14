@@ -1511,7 +1511,8 @@ static bool create_process_game(const char* gameExe, const char* exeName) {
     if (slash) *slash = '\0'; else cwd[0] = '\0';
 
     // The same arguments LaunchApp would have handed Steam, so a +connect join survives the fallback.
-    const char* userArgs = getenv("WN_STEAM_USER_ARGS");
+    const char* userArgs = getenv("WN_STEAM_FALLBACK_ARGS");
+    if (!userArgs || !*userArgs) userArgs = getenv("WN_STEAM_USER_ARGS");
     char cmd[MAX_PATH + 4096];
     snprintf(cmd, sizeof(cmd), "\"%s\"%s%s", gameExe,
              (userArgs && *userArgs) ? " " : "", (userArgs && *userArgs) ? userArgs : "");
